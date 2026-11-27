@@ -33,6 +33,7 @@ from src.evaluation.evaluate import (
 from src.models.moment_classification import build_moment_classifier, resolve_device
 from src.models.moment_forecasting import build_moment_forecaster
 from src.training.adapters import attach_lora, freeze_for_linear_probing, parameter_counts
+from src.training.augmentation import augment_eeg_batch
 from src.utils.logging import get_logger
 from src.utils.reproducibility import make_generator, set_seed
 
@@ -401,6 +402,16 @@ def run_experiment(args: argparse.Namespace, dataset_name: str, method: str) -> 
         ),
         "weight_decay": args.weight_decay,
         "class_weight": {"mode": args.class_weight, "values": class_weight_values},
+        "eeg_augmentation": (
+            {
+                "mode": args.eeg_augment,
+                "sigma": args.eeg_augment_sigma,
+                "mask_fraction": args.eeg_augment_mask_fraction,
+                "channel_dropout": args.eeg_augment_channel_dropout,
+            }
+            if dataset_name == "eeg"
+            else None
+        ),
         "max_epochs": args.max_epochs,
         "patience": args.patience,
         "grad_accumulation": args.grad_accum,
@@ -444,6 +455,15 @@ def run_experiment(args: argparse.Namespace, dataset_name: str, method: str) -> 
 
         for step, batch in enumerate(loaders["train"]):
             x, mask, target = prepare_batch(batch, task, device)
+            if dataset_name == "eeg" and args.eeg_augment != "none":
+                x = augment_eeg_batch(
+                    x,
+                    mask,
+                    args.eeg_augment,
+                    sigma=args.eeg_augment_sigma,
+                    mask_fraction=args.eeg_augment_mask_fraction,
+                    channel_dropout=args.eeg_augment_channel_dropout,
+                )
             loss = compute_loss(model, x, mask, target, task, class_weight)
             (loss / args.grad_accum).backward()
             if (step + 1) % args.grad_accum == 0 or (step + 1) == len(loaders["train"]):
@@ -574,19 +594,24 @@ def run_experiment(args: argparse.Namespace, dataset_name: str, method: str) -> 
     )
     config_path.write_text(json.dumps(config, indent=2, default=str), encoding="utf-8")
 
+    def primary_metrics(split: str) -> dict:
+        """Use subject aggregation for EEG, matching the selection metric."""
+        if dataset_name == "eeg" and final_subjects[split] is not None:
+            return final_subjects[split]["metrics"]
+        return evaluate_predictions(task, final_results[split])
+
     if args.skip_test:
+        metrics = primary_metrics("val")
         if task == "classification":
-            val_metrics = evaluate_predictions("classification", final_results["val"])
-            primary = f"validation_macro_f1={val_metrics['macro_f1']:.4f}"
+            primary = f"validation_macro_f1={metrics['macro_f1']:.4f}"
         else:
-            val_metrics = evaluate_predictions("forecasting", final_results["val"])
-            primary = f"validation_rmse={val_metrics['rmse']:.4f}"
-    elif task == "classification":
-        test_metrics = evaluate_predictions("classification", final_results["test"])
-        primary = f"test_macro_f1={test_metrics['macro_f1']:.4f}"
+            primary = f"validation_rmse={metrics['rmse']:.4f}"
     else:
-        test_metrics = evaluate_predictions("forecasting", final_results["test"])
-        primary = f"test_rmse={test_metrics['rmse']:.4f}"
+        metrics = primary_metrics("test")
+        if task == "classification":
+            primary = f"test_macro_f1={metrics['macro_f1']:.4f}"
+        else:
+            primary = f"test_rmse={metrics['rmse']:.4f}"
     logger.info("Best epoch=%d; %s", best_epoch, primary)
     return {
         "dataset": dataset_name,
@@ -655,6 +680,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--train-limit", type=int, default=None)
     parser.add_argument("--val-limit", type=int, default=None)
     parser.add_argument("--test-limit", type=int, default=None)
+    parser.add_argument(
+        "--eeg-augment",
+        choices=["none", "jitter", "time_mask", "channel_dropout", "combined"],
+        default="none",
+        help="Training-only EEG augmentation mode.",
+    )
+    parser.add_argument("--eeg-augment-sigma", type=float, default=0.05)
+    parser.add_argument("--eeg-augment-mask-fraction", type=float, default=0.1)
+    parser.add_argument("--eeg-augment-channel-dropout", type=float, default=0.1)
     parser.add_argument("--eeg-dir", default="data/ADFTD-RS")
     parser.add_argument("--eeg-manifest", default="data/manifests/eeg_subject_split.csv")
     parser.add_argument("--eeg-scaler", default="data/processed/eeg_scaler.npz")
