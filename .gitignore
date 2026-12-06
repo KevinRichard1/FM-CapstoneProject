@@ -26,3 +26,6 @@ desktop.ini
 # Markdown: keep only the public README. PLAN.md is local working notes.
 *.md
 !README.md
+
+# Local report drafts
+report/
