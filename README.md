@@ -6,6 +6,7 @@ Cross-domain adaptation of [`AutonLab/MOMENT-1-small`](https://huggingface.co/Au
 - **TS-Arena Weather**: multivariate forecasting, evaluated with standardized RMSE.
 - **StockNet**: binary movement classification from numerical OHLCV windows, evaluated with macro-F1.
 
+Pretrained Checkpoints are available [here](https://github.com/KevinRichard1/FM-CapstoneProject/releases/tag/checkpoints)
 
 ## Repository Layout
 
